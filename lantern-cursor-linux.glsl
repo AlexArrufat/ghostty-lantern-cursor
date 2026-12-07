@@ -1,6 +1,7 @@
 // Lantern Cursor: a cursor shader for Ghostty (1.4 or later), for Linux.
 // Generated from lantern-cursor.glsl by make-linux.sh: to change the shader, edit that.
 // https://github.com/AlexArrufat/ghostty-lantern-cursor
+// Version 1.1.0. Changes: CHANGELOG.md in the repository.
 // SPDX-License-Identifier: MIT
 //
 // Install: copy this file into ~/.config/ghostty/shaders/, add

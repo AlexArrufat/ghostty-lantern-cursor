@@ -86,6 +86,8 @@ The two files differ only in their platform settings, `Y_UP` and
 `alpha-blending` setting, set `LINEAR_BLENDING` to match: `true` for `linear`
 or `linear-corrected`, `false` for `native`.
 
+What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
+
 ## Settings
 
 All settings are at the top of the shader file, each with a comment.
