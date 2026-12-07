@@ -1,15 +1,15 @@
 <h1 align="center"><img src="assets/logo.svg" alt="Lantern Cursor" width="640"></h1>
 
 **Lantern Cursor** is a cursor shader for [Ghostty](https://ghostty.org) that
-lights the text around your cursor like a lantern, on top of smooth,
-editor-agnostic cursor motion.
+lights the text around your cursor like a lantern, with a smooth cursor
+animation: the cursor glides, jumps leave a trail, and embers rise as you type.
 
 ![Typing in a shell: the text around the cursor lights up, embers rise, and
 Enter glides down to the next prompt](assets/shell.gif)
 
 Everything is drawn in your cursor's color, so it fits any theme. It works the
-same in any shell, prompt, editor or TUI: nothing to configure outside the
-shader.
+same in any shell, prompt or TUI, and in editors such as Neovim, Vim, Emacs or
+Helix: nothing to configure outside the shader.
 
 ## Effects
 

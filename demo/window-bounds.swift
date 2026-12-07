@@ -6,6 +6,8 @@
 //   window-bounds focused <pid>   succeed only if the app is the active one
 //   window-bounds covered <pid>   succeed, naming them, if other apps' windows
 //                                 (a floating quick terminal, say) lie over it
+//   window-bounds pointer-away <pid>  move the mouse pointer off the window, if
+//                                 it is over it: screen recordings show it
 import AppKit
 import CoreGraphics
 import Foundation
@@ -44,11 +46,21 @@ case "front":
     exit(windows().first.flatMap(owner) == pid && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid ? 0 : 1)
 case "focused":
     exit(NSWorkspace.shared.frontmostApplication?.processIdentifier == pid ? 0 : 1)
+case "pointer-away":
+    guard let window = windows().first(where: { owner($0) == pid }),
+          let b = window[kCGWindowBounds as String] as? [String: Double],
+          let x = b["X"], let y = b["Y"], let w = b["Width"], let h = b["Height"],
+          let at = CGEvent(source: nil)?.location
+    else { exit(1) }
+    let frame = CGRect(x: x, y: y, width: w, height: h).insetBy(dx: -24, dy: -24)
+    if frame.contains(at) {
+        CGWarpMouseCursorPosition(CGPoint(x: frame.maxX + 40, y: frame.maxY + 40))
+    }
 case "covered":
     // Every on-screen window, any layer, front to back: those before ours that
-    // overlap it and are not see-through. The Dock's full-screen layer and the
-    // Window Server's (the mouse pointer, which screencapture leaves out) are
-    // invisible in a recording, so they don't count.
+    // overlap it and are not see-through. The Dock's full-screen layer is
+    // invisible in a recording, so it doesn't count, nor does the Window
+    // Server's mouse pointer: pointer-away moves that off the window.
     let system: Set<String> = ["Dock", "Window Server"]
     let all = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
         as? [[String: Any]] ?? []).filter { !system.contains($0[kCGWindowOwnerName as String] as? String ?? "") }

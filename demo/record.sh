@@ -2,14 +2,17 @@
 # Record a demo scene in a real Ghostty window running the shader, and turn it
 # into a GIF for the README (GitHub shows GIFs inline).
 #
-# Usage: [THEME=name] [OUT=file.gif] demo/record.sh <scene> <seconds>
+# Usage: [THEME=name] [OUT=file.gif] [MP4=file.mp4] demo/record.sh <scene> <seconds>
 #   demo/record.sh shell 20   ->  assets/shell.gif
+# MP4=... also writes a 60 fps video, the window on a dark backdrop, for
+# sharing where video plays better than GIFs.
 #
 # macOS only: it uses screencapture and CoreGraphics. Needs ffmpeg, gifsicle,
 # ImageMagick and Swift (Xcode command line tools), and Screen Recording
 # permission for the terminal you run it from. A Ghostty window opens on its
 # own config (demo.conf), plays the scene and closes. Nothing may cover it while
-# it records: hide floating windows such as a quick terminal first.
+# it records: hide floating windows such as a quick terminal first. The mouse
+# pointer is moved off the window, since the recording would show it.
 set -euo pipefail
 
 scene="${1:?usage: record.sh <scene> <seconds>}"
@@ -92,6 +95,7 @@ for _ in $(seq 600); do
 done
 [ -e "$go.ready" ] || { echo "the scene never got ready" >&2; exit 1; }
 sleep 1.2 # let the shader compile and the focus flash fade
+"$bounds_bin" pointer-away "$pid" || true # the recording would show the mouse pointer
 bounds="$("$bounds_bin" bounds "$pid")"
 IFS=, read -r x y w h <<<"$bounds"
 region="$x,$y,$w,$h"
@@ -136,3 +140,14 @@ ffmpeg -hide_banner -loglevel error -y -ss 0.3 -t "$length" -i "$work/raw.mov" -
     -gifflags -transdiff -loop 0 "$work/full.gif"
 gifsicle -O3 --transparent '#FF00FF' "$work/full.gif" -o "$out"
 echo "wrote $out ($(du -h "$out" | cut -f1))"
+
+# The video: full frame rate, the window's corners cut round on a backdrop.
+if [ -n "${MP4:-}" ]; then
+    margin=64
+    vw=$(( (${size%x*} + 2 * margin + 1) / 2 * 2 )) # even sizes, for H.264
+    vh=$(( (${size#*x} + 2 * margin + 1) / 2 * 2 ))
+    ffmpeg -hide_banner -loglevel error -y -ss 0.3 -t "$length" -i "$work/raw.mov" -i "$work/mask.png" \
+        -filter_complex "[1:v]format=gray[m];[0:v]fps=60,format=rgba[v];[v][m]alphamerge[w];color=c=0x161b22:s=${vw}x${vh}:r=60[bg];[bg][w]overlay=$margin:$margin:shortest=1,format=yuv420p" \
+        -c:v libx264 -preset slow -crf 16 -movflags +faststart -an "$MP4"
+    echo "wrote $MP4 ($(du -h "$MP4" | cut -f1))"
+fi
