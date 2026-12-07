@@ -20,15 +20,26 @@
 // - Trail: on jumps, a smear runs behind the gliding cursor and its tail catches
 //   up, thinning as it goes, the way Neovide animates its cursor.
 // - Glow: while you type, a soft halo breathes around the cursor.
-// - Embers: while you type, small embers float up from the cursor and fade, a
+// - Embers: while you type, small embers float up (or fall) from the cursor and fade, a
 //   steady flow rather than a burst per keystroke. Jumps shed a stream of them
 //   along their path.
 // - Focus flash: when a split, window or quick terminal gains focus, a halo
 //   swells around the cursor and fades, so you see at once where it is.
 //
-// Coordinates: y grows downward, and a cursor's xy is its bottom-left corner.
+// Everything below draws in pixels with y growing down the screen and in sRGB
+// colors, as Ghostty does on macOS with native blending. On other setups,
+// mainImage at the very end converts what goes in and out (see Y_UP and
+// LINEAR_BLENDING), so the drawing code is the same everywhere.
 
 // ==== Settings ===============================================================
+
+// Platform. The Linux download has both set for Linux's defaults; nothing else
+// differs from this file.
+const bool Y_UP = false;            // which way y grows in Ghostty's shaders: false on macOS,
+                                    // true on Linux
+const bool LINEAR_BLENDING = false; // match Ghostty's alpha-blending setting: false for native
+                                    // (the macOS default), true for linear or linear-corrected
+                                    // (the Linux default)
 
 // Switches: set one to false to turn that effect off.
 const bool SLIDE = true;         // motion: the cursor glides to its new position
@@ -119,6 +130,8 @@ const float EMBER_BIG_CHANCE = 0.15;     // share of embers that are bigger (0..
 const float EMBER_BIG_SIZE = 1.7;        // how much bigger those are
 const float EMBER_SPARKLE_CHANCE = 0.25; // share of embers that flare up for an instant (0..1)
 const float EMBER_RISE = 1.2;            // how far they float up, in lines
+const bool EMBERS_FALL = false;          // true: they fall from the cursor's bottom instead, like
+                                         // sparks from a welder
 const float EMBER_DRIFT = 0.5;           // how far they drift sideways, in characters
 const int EMBER_JUMP_COUNT = 12;         // extra embers shed along the path of each jump
 const float EMBER_INERTIA = 0.3;         // on jumps, how far they fly on after the cursor, as a
@@ -171,17 +184,62 @@ vec2 cellSize(vec4 c) {
     return vec2(is_bar ? c.w * CELL_ASPECT : c.z, is_underline ? c.z / CELL_ASPECT : c.w);
 }
 
-// Top-left corner of the cell a cursor sits in. Bars sit on the cell's left edge
-// and underlines on its bottom, so it is measured from the bottom-left.
+// Which way embers travel in y: up the screen, or down with EMBERS_FALL.
+const float EMBER_DIR = EMBERS_FALL ? 1.0 : -1.0;
+
+// --- Platform ----------------------------------------------------------------
+
+// Where y grows upward (Y_UP), positions are flipped on the way in so that it
+// grows down, and back when reading the screen.
+vec2 fromPlatform(vec2 p) {
+    return Y_UP ? vec2(p.x, iResolution.y - p.y) : p;
+}
+
+// A cursor uniform, (x, y, width, height), with y flipped the same way. Ghostty
+// gives the corner with the larger y, which is the bottom-left with y down and
+// the top-left with y up.
+vec4 cursorRect(vec4 c) {
+    return Y_UP ? vec4(c.x, iResolution.y - c.y + c.w, c.zw) : c;
+}
+
+// With linear blending the screen holds linear light, while the color uniforms
+// are sRGB. These convert what is read from the screen and what is written to it.
+vec3 fromScreen(vec3 c) {
+    if (!LINEAR_BLENDING) return c;
+    c = max(c, 0.0);
+    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+}
+vec3 toScreen(vec3 c) {
+    if (!LINEAR_BLENDING) return c;
+    c = max(c, 0.0);
+    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+}
+
+// The screen's color at a pixel position, in sRGB like the color uniforms.
+vec3 screenAt(vec2 p) {
+    return fromScreen(texture(iChannel0, fromPlatform(p) / iResolution.xy).rgb);
+}
+
+// --- Cells -------------------------------------------------------------------
+
+// Top-left corner of the cell a cursor sits in: the grid of cells is laid out
+// from it. Bars sit on the cell's left edge and underlines on its bottom, so it
+// is measured from the cursor's bottom-left.
 vec2 cellTopLeft(vec2 center, vec2 half_size, vec2 cell) {
     return vec2(center.x - half_size.x, center.y + half_size.y - cell.y);
+}
+
+// Center of the pixel just inside the top-left corner of a box with center c and
+// half size h.
+vec2 topLeftPixel(vec2 c, vec2 h) {
+    return floor(c - h) + 0.5;
 }
 
 // Whether a cell is the top-left one. Window padding is unknown, and with
 // window-padding-balance Ghostty adds up to half a cell to it, depending on the
 // window's size. So allow up to one and a half cells of it.
 bool atCorner(vec2 top_left, vec2 cell) {
-    return top_left.x < 1.5 * cell.x && top_left.y < 1.5 * cell.y;
+    return all(lessThan(top_left, 1.5 * cell));
 }
 
 // --- Distance to the cursor's shape ------------------------------------------
@@ -211,16 +269,11 @@ float cursorColored(vec3 c, vec3 color) {
     return 1.0 - smoothstep(0.05, 0.2, distance(c, color));
 }
 
-// The screen's color at a pixel position.
-vec3 screenAt(vec2 p) {
-    return texture(iChannel0, p / iResolution.xy).rgb;
-}
-
 // Thickness of a hollow cursor's outline, in pixels: how many pixels down from
 // the middle of its top edge are in the cursor's color, at least 1. Glyphs almost
 // never reach the top of a cell.
 float outlineWidth(vec2 center, vec2 half_size, vec3 color) {
-    vec2 top = floor(center - vec2(0.0, half_size.y)) + 0.5;
+    vec2 top = vec2(floor(center.x) + 0.5, topLeftPixel(center, half_size).y);
     float width = 1.0;
     for (int k = 0; k < 6; k++) {
         if (cursorColored(screenAt(top + vec2(0.0, float(k))), color) < 0.5) break;
@@ -267,8 +320,8 @@ float luma(vec3 c) {
 // up with the cursor's cell.
 vec4 cellBackground(vec2 p, vec2 head_cell, vec2 cell) {
     vec2 top_left = head_cell + floor((p - head_cell) / cell) * cell;
-    vec3 left = texture(iChannel0, (top_left + vec2(1.0, 1.0)) / iResolution.xy).rgb;
-    vec3 right = texture(iChannel0, (top_left + vec2(cell.x - 1.0, 1.0)) / iResolution.xy).rgb;
+    vec3 left = screenAt(top_left + vec2(1.0, 1.0));
+    vec3 right = screenAt(top_left + vec2(cell.x - 1.0, 1.0));
     return vec4(left, 1.0 - smoothstep(0.02, 0.08, distance(left, right)));
 }
 
@@ -381,15 +434,15 @@ float sdSweep(vec2 p, vec2 a, vec2 b, vec2 ha, vec2 hb, float ra, float rb) {
 // motion.
 vec3 drawEmber(vec3 c, vec2 p, uint seed, float age, vec2 at, vec2 pull, float emit,
                vec2 cell, vec3 color) {
-    // Its path: up from the top of the cursor, slowing down, drifting and
-    // swaying sideways.
+    // Its path: up from the top of the cursor (down from its bottom with
+    // EMBERS_FALL), slowing down, drifting and swaying sideways.
     float ease = easeOut(age);
     float phase = random(seed, 4u);
-    vec2 origin = at + vec2((random(seed, 1u) - 0.5) * cell.x, -0.3 * cell.y);
+    vec2 origin = at + vec2((random(seed, 1u) - 0.5) * cell.x, EMBER_DIR * 0.3 * cell.y);
     float rise = EMBER_RISE * cell.y * mix(0.5, 1.0, random(seed, 2u)) * ease;
     float sway = EMBER_DRIFT * cell.x * age
                * ((random(seed, 3u) - 0.5) * 2.0 + 0.3 * sin(TAU * (1.5 * age + phase)));
-    vec2 off = p - (origin + pull * ease + vec2(sway, -rise));
+    vec2 off = p - (origin + pull * ease + vec2(sway, EMBER_DIR * rise));
     float reach = EMBER_REACH * cell.x;
     if (dot(off, off) > reach * reach) return c;
 
@@ -411,23 +464,30 @@ vec3 drawEmber(vec3 c, vec2 p, uint seed, float age, vec2 at, vec2 pull, float e
 
 // --- Main --------------------------------------------------------------------
 
-void mainImage(out vec4 fragColor, in vec2 fragCoord) {
-    fragColor = texture(iChannel0, fragCoord / iResolution.xy);
+// Whether a pixel may need drawing at all, cheaply, so most pixels skip the rest.
+// Nothing is drawn while the cursor is hidden, as full-screen programs hide it
+// and move it around while they draw. Once the effects are over, only the
+// cursor's own pixels are left to round.
+bool mayDraw(vec2 p) {
+    if (iCursorVisible == 0) return false;
+    bool focusing = FOCUS_FLASH && iTime - iTimeFocus < FOCUS_DURATION;
+    bool idle = (iTime - iTimeCursorChange >= LONGEST && !focusing) || iFocus == 0;
+    if (!idle) return true;
+    vec4 cur = cursorRect(iCurrentCursor);
+    return CURSOR_ROUNDING > 0.0 && all(lessThanEqual(abs(p - cursorCenter(cur)), cur.zw * 0.5));
+}
 
-    // Nothing to draw while the cursor is hidden, as full-screen programs hide it
-    // and move it around while they draw. Once the effects are over, only the
-    // cursor's own pixels are left to round.
-    if (iCursorVisible == 0) return;
+// Draws the effects over a pixel of the screen, at fragCoord (y down, sRGB).
+void drawCursor(inout vec3 fragColor, in vec2 fragCoord) {
+    vec4 cur = cursorRect(iCurrentCursor);
+    vec4 prev = cursorRect(iPreviousCursor);
     float since_change = iTime - iTimeCursorChange;
     float focus_elapsed = iTime - iTimeFocus;
     bool focusing = FOCUS_FLASH && focus_elapsed < FOCUS_DURATION;
-    bool idle = (since_change >= LONGEST && !focusing) || iFocus == 0;
-    if (idle && CURSOR_ROUNDING <= 0.0) return;
-    vec2 half_size = iCurrentCursor.zw * 0.5;
-    vec2 head = cursorCenter(iCurrentCursor);
+    vec2 half_size = cur.zw * 0.5;
+    vec2 head = cursorCenter(cur);
     bool on_real = all(lessThanEqual(abs(fragCoord - head), half_size));
-    if (idle && !on_real) return;
-    vec2 cell = cellSize(iCurrentCursor);
+    vec2 cell = cellSize(cur);
     vec2 head_cell = cellTopLeft(head, half_size, cell);
     vec3 color = iCurrentCursorColor.rgb;
 
@@ -436,25 +496,25 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     // outline and draw a rounded one, as thick. At a password prompt it shows a
     // lock glyph instead, whose top-left corner is empty: that is left alone.
     if (iFocus == 0) {
-        if (cursorColored(screenAt(floor(head - half_size) + 0.5), color) < 0.5) return;
+        if (cursorColored(screenAt(topLeftPixel(head, half_size)), color) < 0.5) return;
         float ring = outlineWidth(head, half_size, color);
         if (onSquareOutline(fragCoord, head, half_size, ring)) {
-            fragColor.rgb = rowBackground(head_cell, cell);
+            fragColor = rowBackground(head_cell, cell);
         }
         float dist = sdRoundBox(fragCoord - head, half_size, cornerRadius(half_size, cell));
-        fragColor.rgb = mix(fragColor.rgb, color, outlineCoverage(dist, ring));
+        fragColor = mix(fragColor, color, outlineCoverage(dist, ring));
         return;
     }
 
     // Where the cursor was.
-    vec2 from = cursorCenter(iPreviousCursor);
-    vec2 from_half = iPreviousCursor.zw * 0.5;
+    vec2 from = cursorCenter(prev);
+    vec2 from_half = prev.zw * 0.5;
 
     // What kind of change it was. A shape or color change in place counts as a
     // one-cell move: it gets the short duration.
     vec2 d = head - from;
     bool moved = dot(d, d) >= 1.0;
-    bool reshaped = any(greaterThan(abs(iPreviousCursor.zw - iCurrentCursor.zw), vec2(0.5)));
+    bool reshaped = any(greaterThan(abs(prev.zw - cur.zw), vec2(0.5)));
     bool recolored = distance(iPreviousCursorColor.rgb, color) > 0.01;
     bool typing = abs(d.x) <= cell.x * TYPING_CELLS && abs(d.y) <= cell.y * 0.5;
     bool jump = moved && !typing;
@@ -522,13 +582,13 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         float ink = 0.0;
         if (hollow) {
             if (onSquareOutline(fragCoord, head, half_size, ring)) {
-                fragColor.rgb = rowBackground(head_cell, cell);
+                fragColor = rowBackground(head_cell, cell);
             }
         } else if (on_real) {
-            ink = block ? inkOnCursor(fragColor.rgb) : 0.0;
-            fragColor.rgb = mix(rowBackground(head_cell, cell), iForegroundColor, ink);
+            ink = block ? inkOnCursor(fragColor) : 0.0;
+            fragColor = mix(rowBackground(head_cell, cell), iForegroundColor, ink);
         } else if (block) {
-            ink = textInk(fragColor.rgb, pixelBackground(fragCoord, head_cell, cell));
+            ink = textInk(fragColor, pixelBackground(fragCoord, head_cell, cell));
         }
         if (block) copy_color = mix(copy_color, iCursorText, ink);
     }
@@ -539,8 +599,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     // Anything else there is left alone: a glyph's ink, or the background around
     // the lock Ghostty shows at password prompts, which is a glyph, not a box.
     if (on_real && !redrawn && cursor_dist > -0.5) {
-        fragColor.rgb = mix(fragColor.rgb, rowBackground(head_cell, cell),
-                            cursorColored(fragColor.rgb, color) * clamp(0.5 + cursor_dist, 0.0, 1.0));
+        fragColor = mix(fragColor, rowBackground(head_cell, cell),
+                            cursorColored(fragColor, color) * clamp(0.5 + cursor_dist, 0.0, 1.0));
     }
 
     // Draw the copy, with antialiased edges. Otherwise leave the real cursor
@@ -548,12 +608,12 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     if (cursor_dist <= 0.0) {
         if (redrawn) {
             float fill = hollow ? outlineCoverage(cursor_dist, ring) : 1.0;
-            fragColor.rgb = mix(fragColor.rgb, copy_color, fill);
+            fragColor = mix(fragColor, copy_color, fill);
         }
         return;
     }
     if (redrawn) {
-        fragColor.rgb = mix(fragColor.rgb, copy_color, clamp(0.5 - cursor_dist, 0.0, 1.0));
+        fragColor = mix(fragColor, copy_color, clamp(0.5 - cursor_dist, 0.0, 1.0));
     }
 
     // Lantern and glow, while the light envelope is on.
@@ -569,15 +629,15 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
             float dist = sdBox((fragCoord - cursor) * scale, copy_half * scale);
             if (dist < reach) {
                 vec4 bg = pixelBackground(fragCoord, head_cell, cell);
-                float ink = textInk(fragColor.rgb, bg);
+                float ink = textInk(fragColor, bg);
                 if (ink > 0.0) {
-                    float text_luma = luma(fragColor.rgb);
+                    float text_luma = luma(fragColor);
                     float target = clamp(text_luma + LANTERN_CONTRAST * (text_luma - luma(bg.rgb)),
                                          0.0, 1.0);
                     vec3 lit = clamp(color * (target / max(luma(color), 1e-3)), 0.0, 1.0);
                     float light = fade * min(1.0, LANTERN_INTENSITY
                                 * pow(1.0 - clamp(dist / reach, 0.0, 1.0), LANTERN_FALLOFF));
-                    fragColor.rgb = mix(fragColor.rgb, lit, light * ink);
+                    fragColor = mix(fragColor, lit, light * ink);
                 }
             }
         }
@@ -589,7 +649,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
             float breath = 0.5 - 0.5 * cos(TAU * fract(GLOW_BREATHE_RATE * iTime));
             float strength = mix(GLOW_BREATHE_MIN, 1.0, breath);
             float radius = GLOW_RADIUS * cell.x * mix(0.6, 1.0, breath);
-            fragColor.rgb = mix(fragColor.rgb, color,
+            fragColor = mix(fragColor, color,
                                 GLOW_INTENSITY * exp(-cursor_dist / radius) * strength * fade);
         }
     }
@@ -599,7 +659,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         float t = focus_elapsed / FOCUS_DURATION;
         float strength = smoothstep(0.0, FOCUS_ATTACK, focus_elapsed) * (1.0 - smoothstep(0.0, 1.0, t));
         float radius = FOCUS_RADIUS * cell.x * mix(0.4, 1.0, easeOut(t));
-        fragColor.rgb = mix(fragColor.rgb, color, FOCUS_INTENSITY * exp(-cursor_dist / radius) * strength);
+        fragColor = mix(fragColor, color, FOCUS_INTENSITY * exp(-cursor_dist / radius) * strength);
     }
 
     // Embers. Only pixels in the area they can reach check them: around the
@@ -609,8 +669,9 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         vec2 reach = vec2((1.3 * EMBER_DRIFT + EMBER_REACH + 0.5) * cell.x, cell.y) + skid;
         vec2 path_min = min(min(from, trail_from), head);
         vec2 path_max = max(max(from, trail_from), head);
-        vec2 area_min = path_min - reach - vec2(0.0, (EMBER_RISE + 0.3) * cell.y);
-        vec2 area_max = path_max + reach;
+        vec2 travel = vec2(0.0, (EMBER_RISE + 0.3) * cell.y); // how far they go up or down
+        vec2 area_min = path_min - reach - (EMBER_DIR < 0.0 ? travel : vec2(0.0));
+        vec2 area_max = path_max + reach + (EMBER_DIR > 0.0 ? travel : vec2(0.0));
         bool in_area = all(greaterThanEqual(fragCoord, area_min))
                     && all(lessThanEqual(fragCoord, area_max));
         bool ember_glide = glides && moved;
@@ -638,7 +699,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
             if (random(seed, 0u) > 0.7) continue; // an uneven flow
             vec2 at = t < 0.0 ? from : (ember_glide ? mix(from, head, glideAt(t, typing)) : head);
             vec2 pull = t >= 0.0 && ember_jump ? (head - at) * EMBER_INERTIA : vec2(0.0);
-            fragColor.rgb = drawEmber(fragColor.rgb, fragCoord, seed, age, at, pull, emit,
+            fragColor = drawEmber(fragColor, fragCoord, seed, age, at, pull, emit,
                                       cell, color);
         }
 
@@ -653,7 +714,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
             if (age < 0.0) break; // later ones are not released yet
             if (age >= 1.0) continue;
             vec2 at = mix(trail_from, head, glideAt(t, false));
-            fragColor.rgb = drawEmber(fragColor.rgb, fragCoord, hash(jump_seed + uint(k)), age,
+            fragColor = drawEmber(fragColor, fragCoord, hash(jump_seed + uint(k)), age,
                                       at, (head - at) * EMBER_INERTIA, 1.0, cell, color);
         }
     }
@@ -685,5 +746,17 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     vec2 seg = cursor - tail;
     float t = clamp(dot(fragCoord - tail, seg) / max(dot(seg, seg), 1e-4), 0.0, 1.0);
     float strength = new_line ? NEWLINE_TRAIL_OPACITY : TRAIL_OPACITY;
-    fragColor.rgb = mix(fragColor.rgb, color, strength * mix(TRAIL_TAIL_OPACITY, 1.0, t) * coverage);
+    fragColor = mix(fragColor, color, strength * mix(TRAIL_TAIL_OPACITY, 1.0, t) * coverage);
+}
+
+// Ghostty's entry point: one pixel of the screen. Pixels left alone are passed
+// through untouched, without converting their color there and back.
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    fragColor = texture(iChannel0, fragCoord / iResolution.xy);
+    vec2 p = fromPlatform(fragCoord);
+    if (!mayDraw(p)) return;
+    vec3 before = fromScreen(fragColor.rgb);
+    vec3 after = before;
+    drawCursor(after, p);
+    if (after != before) fragColor.rgb = toScreen(after);
 }

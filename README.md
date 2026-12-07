@@ -31,7 +31,8 @@ a rounded bar](assets/editor.gif)
   with a softer, longer comet.
 - **Embers**: while you type, small embers float up from the cursor and fade, a
   steady flow rather than a burst per keystroke. Jumps shed a stream of them
-  along the trail.
+  along the trail. With `EMBERS_FALL` they fall instead, like sparks from a
+  welder.
 - **Glow**: a soft halo breathes around the cursor while you type.
 - **Rounded corners**: block, bar, underline and hollow cursors get rounded
   corners, also while they move.
@@ -40,9 +41,13 @@ a rounded bar](assets/editor.gif)
 
 ## Install
 
-Needs Ghostty 1.4 or later.
+Needs Ghostty 1.4 or later, with `custom-shader-animation` on (the default).
+There is one file per platform: Ghostty's shaders see the screen differently on
+macOS and Linux.
 
-1. Copy `lantern-cursor.glsl` into `~/.config/ghostty/shaders/`:
+### macOS
+
+1. Download the shader into `~/.config/ghostty/shaders/`:
 
    ```sh
    mkdir -p ~/.config/ghostty/shaders
@@ -56,13 +61,34 @@ Needs Ghostty 1.4 or later.
    custom-shader = shaders/lantern-cursor.glsl
    ```
 
-3. Reload the config (`cmd+shift+,` on macOS, `ctrl+shift+,` on Linux).
+3. Reload the config with `cmd+shift+,`.
 
-`custom-shader-animation` must be on, which is Ghostty's default.
+### Linux
+
+1. Download the Linux shader into `~/.config/ghostty/shaders/`:
+
+   ```sh
+   mkdir -p ~/.config/ghostty/shaders
+   curl -fsSL -o ~/.config/ghostty/shaders/lantern-cursor-linux.glsl \
+     https://raw.githubusercontent.com/AlexArrufat/ghostty-lantern-cursor/main/lantern-cursor-linux.glsl
+   ```
+
+2. Add it to your Ghostty config:
+
+   ```
+   custom-shader = shaders/lantern-cursor-linux.glsl
+   ```
+
+3. Reload the config with `ctrl+shift+,`.
+
+The two files differ only in their platform settings, `Y_UP` and
+`LINEAR_BLENDING`, set for each platform's defaults. If you change Ghostty's
+`alpha-blending` setting, set `LINEAR_BLENDING` to match: `true` for `linear`
+or `linear-corrected`, `false` for `native`.
 
 ## Settings
 
-All settings are at the top of `lantern-cursor.glsl`, each with a comment.
+All settings are at the top of the shader file, each with a comment.
 Edit them and reload Ghostty's config. Sizes are in characters and lines, so
 they hold at any font size.
 
@@ -91,7 +117,7 @@ they hold at any font size.
 | Light        | `LIGHT_HOLD`, `LIGHT_RELEASE`: how long glow, lantern and embers stay on after you stop typing, and how fast they fade |
 | Glow         | `GLOW_INTENSITY`, `GLOW_RADIUS`, `GLOW_BREATHE_RATE`, `GLOW_BREATHE_MIN` |
 | Lantern      | `LANTERN_INTENSITY`, `LANTERN_RANGE_X`, `LANTERN_RANGE_Y`, `LANTERN_FALLOFF`, `LANTERN_CONTRAST` |
-| Embers       | `EMBER_RATE`, `EMBER_LIFETIME`, `EMBER_INTENSITY`, `EMBER_SIZE`, `EMBER_BIG_CHANCE`, `EMBER_BIG_SIZE`, `EMBER_SPARKLE_CHANCE`, `EMBER_RISE`, `EMBER_DRIFT`, `EMBER_JUMP_COUNT`, `EMBER_INERTIA` |
+| Embers       | `EMBER_RATE`, `EMBER_LIFETIME`, `EMBER_INTENSITY`, `EMBER_SIZE`, `EMBER_BIG_CHANCE`, `EMBER_BIG_SIZE`, `EMBER_SPARKLE_CHANCE`, `EMBER_RISE`, `EMBERS_FALL`, `EMBER_DRIFT`, `EMBER_JUMP_COUNT`, `EMBER_INERTIA` |
 | Focus flash  | `FOCUS_DURATION`, `FOCUS_ATTACK`, `FOCUS_INTENSITY`, `FOCUS_RADIUS`      |
 
 ## Development
@@ -99,7 +125,9 @@ they hold at any font size.
 `check-shaders.sh` compiles the shader the way Ghostty does, as OpenGL GLSL and
 as SPIR-V (which Ghostty turns into Metal on macOS). It needs
 `glslangValidator` (`brew install glslang`, or `apt install glslang-tools`).
-CI runs it on every push.
+
+`lantern-cursor-linux.glsl` is generated: edit `lantern-cursor.glsl`, then run
+`make-linux.sh` to update it. CI runs both checks on every push.
 
 ## Credits
 

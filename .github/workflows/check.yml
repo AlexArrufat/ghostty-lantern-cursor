@@ -13,3 +13,5 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y glslang-tools
       - name: Compile as Ghostty would (OpenGL and SPIR-V)
         run: ./check-shaders.sh
+      - name: Linux shader is up to date
+        run: ./make-linux.sh --check
