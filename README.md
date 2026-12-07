@@ -32,7 +32,10 @@ a rounded bar](assets/editor.gif)
 - **Embers**: while you type, small embers float up from the cursor and fade, a
   steady flow rather than a burst per keystroke. Jumps shed a stream of them
   along the trail. With `EMBERS_FALL` they fall instead, like sparks from a
-  welder.
+  welder:
+
+  ![The same shell demo with EMBERS_FALL = true: embers fall from the bottom
+  of the cursor as you type](assets/embers-fall.gif)
 - **Glow**: a soft halo breathes around the cursor while you type.
 - **Rounded corners**: block, bar, underline and hollow cursors get rounded
   corners, also while they move.
