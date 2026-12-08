@@ -140,7 +140,20 @@ as SPIR-V (which Ghostty turns into Metal on macOS). It needs
 `glslangValidator` (`brew install glslang`, or `apt install glslang-tools`).
 
 `lantern-cursor-linux.glsl` is generated: edit `lantern-cursor.glsl`, then run
-`make-linux.sh` to update it. CI runs both checks on every push.
+`make-linux.sh` to update it.
+
+`tests/backgrounds.py` renders the shader off screen on made-up terminal frames
+(powerline prompts; shorter, taller, narrower and wider cells; a see-through
+cursor) and checks that it lights text but never changes a background. It needs
+Python 3 with `pip install moderngl numpy`, and runs on any Mac or on Linux with
+Mesa. Run it on both files:
+
+```sh
+python3 tests/backgrounds.py lantern-cursor.glsl
+python3 tests/backgrounds.py lantern-cursor-linux.glsl
+```
+
+CI runs all of these on every push.
 
 ## Credits
 

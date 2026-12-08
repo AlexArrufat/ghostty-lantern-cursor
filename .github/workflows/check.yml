@@ -15,3 +15,19 @@ jobs:
         run: ./check-shaders.sh
       - name: Linux shader is up to date
         run: ./make-linux.sh --check
+
+  render:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install software OpenGL (Mesa) and Python packages
+        run: |
+          sudo apt-get update && sudo apt-get install -y libegl1 libgl1-mesa-dri
+          pip install moderngl numpy
+      - name: The lantern lights text, never backgrounds
+        run: |
+          python tests/backgrounds.py lantern-cursor.glsl
+          python tests/backgrounds.py lantern-cursor-linux.glsl

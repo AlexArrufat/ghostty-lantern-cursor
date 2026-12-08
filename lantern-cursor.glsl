@@ -1,6 +1,6 @@
 // Lantern Cursor: a cursor shader for Ghostty (1.4 or later).
 // https://github.com/AlexArrufat/ghostty-lantern-cursor
-// Version 1.1.1. Changes: CHANGELOG.md in the repository.
+// Version 1.1.2. Changes: CHANGELOG.md in the repository.
 // SPDX-License-Identifier: MIT
 //
 // Install: copy this file into ~/.config/ghostty/shaders/, add
@@ -315,11 +315,11 @@ float outlineCoverage(float dist, float ring) {
 // --- Glyph ink ---------------------------------------------------------------
 
 // How much glyph ink a pixel of the real block cursor holds (0..1): the cursor
-// draws text in iCursorText over the cursor color.
-float inkOnCursor(vec3 c) {
-    vec3 axis = iCursorText - iCurrentCursorColor.rgb;
+// draws text in iCursorText over `cursor`, its color as drawn there.
+float inkOnCursor(vec3 c, vec3 cursor) {
+    vec3 axis = iCursorText - cursor;
     float len2 = dot(axis, axis);
-    return len2 < 1e-4 ? 0.0 : clamp(dot(c - iCurrentCursorColor.rgb, axis) / len2, 0.0, 1.0);
+    return len2 < 1e-4 ? 0.0 : clamp(dot(c - cursor, axis) / len2, 0.0, 1.0);
 }
 
 // How much glyph ink an ordinary text pixel holds (0..1), by how far it is from
@@ -332,31 +332,230 @@ float luma(vec3 c) {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
+// The real cursor, where Ghostty draws it, and the cell it sits in, which
+// stands for the grid of cells around it.
+struct Cursor {
+    vec2 center;
+    vec2 half_size;
+    vec2 cell_corner; // the cell's top-left corner
+    vec2 cell;        // the cell's size
+};
+
+// Cells lined up with the cursor's: the top-left corner of its cell (.xy) and
+// the cell size (.zw).
+vec4 cursorGrid(Cursor c) {
+    return vec4(c.cell_corner, c.cell);
+}
+
 // Background of the cell under a pixel, from its two top corners, which glyphs
 // almost never reach (box drawing and tall letters reach the top middle). .a is
-// how sure it is: 0 when the corners differ, as in powerline arrows. Cells line
-// up with the cursor's cell.
-vec4 cellBackground(vec2 p, vec2 head_cell, vec2 cell) {
-    vec2 top_left = head_cell + floor((p - head_cell) / cell) * cell;
-    vec3 left = screenAt(top_left + vec2(1.0, 1.0));
-    vec3 right = screenAt(top_left + vec2(cell.x - 1.0, 1.0));
+// how sure it is: 0 when the corners differ, as in powerline arrows. Cells are
+// those of `grid` (see lineGrid), read a little in from their top in case it is
+// a pixel off. On lines shorter than the font's the cursor reaches into the cell
+// below it, covering those corners: they are read just below the cursor.
+vec4 cellBackground(vec2 p, vec4 grid, Cursor c) {
+    vec2 top_left = grid.xy + floor((p - grid.xy) / grid.zw) * grid.zw;
+    float y = top_left.y + max(1.0, floor(0.1 * grid.w));
+    if (abs(top_left.x + 0.5 * grid.z - c.center.x) < c.half_size.x
+        && abs(y - c.center.y) < c.half_size.y) {
+        y = c.center.y + c.half_size.y + 1.0;
+    }
+    vec3 left = screenAt(vec2(top_left.x + 1.0, y));
+    vec3 right = screenAt(vec2(top_left.x + grid.z - 1.0, y));
     return vec4(left, 1.0 - smoothstep(0.02, 0.08, distance(left, right)));
 }
 
 // Background of the cursor's cell, which the cursor covers: its right neighbor's,
 // else its left neighbor's, else the terminal's.
-vec3 rowBackground(vec2 head_cell, vec2 cell) {
-    vec4 right = cellBackground(head_cell + vec2(1.5, 0.5) * cell, head_cell, cell);
+vec3 rowBackground(vec4 grid, Cursor c) {
+    vec4 right = cellBackground(grid.xy + vec2(1.5, 0.5) * grid.zw, grid, c);
     if (right.a > 0.5) return right.rgb;
-    vec4 left = cellBackground(head_cell + vec2(-0.5, 0.5) * cell, head_cell, cell);
+    vec4 left = cellBackground(grid.xy + vec2(-0.5, 0.5) * grid.zw, grid, c);
     return left.a > 0.5 ? left.rgb : iBackgroundColor;
 }
 
 // Background under a pixel, with how sure it is (.a). The cursor's own cell
 // shows the cursor, so it takes the row's background.
-vec4 pixelBackground(vec2 p, vec2 head_cell, vec2 cell) {
-    bool in_head = all(equal(floor((p - head_cell) / cell), vec2(0.0)));
-    return in_head ? vec4(rowBackground(head_cell, cell), 1.0) : cellBackground(p, head_cell, cell);
+vec4 pixelBackground(vec2 p, vec4 grid, Cursor c) {
+    bool in_head = all(equal(floor((p - grid.xy) / grid.zw), vec2(0.0)));
+    return in_head ? vec4(rowBackground(grid, c), 1.0) : cellBackground(p, grid, c);
+}
+
+// The color of a pixel row across a cell, from five points along it, with
+// whether it is one color (.a): a row of background, which glyph strokes rarely
+// fill from side to side (an 'm' has stems at the sides and the middle, with
+// gaps between).
+const float ROW_POINTS[4] = float[4](0.1, 0.3, 0.7, 0.9); // and 0.5
+
+vec4 plainRow(float left, float width, float y) {
+    vec3 c = screenAt(vec2(left + 0.5 * width, y));
+    bool plain = true;
+    for (int i = 0; i < 4; i++) {
+        plain = plain && distance(screenAt(vec2(left + ROW_POINTS[i] * width, y)), c) < 0.03;
+    }
+    return vec4(c, float(plain));
+}
+
+// Where a line edge lies between pixel rows `from` and `to` in the cell at
+// `left`: the row boundary where the background of `from`'s line meets that of
+// `to`'s, the rows on either side of it each one color. A stroke between them,
+// such as an underline, is neither. -1 if there is none.
+//
+// `from`'s background is `near` where it is known (.a = 1). Then the edge is
+// looked for down the cell's left edge, which glyphs rarely reach, a pixel a
+// row, and only where that changes from `near` to `to`'s color are the rows on
+// either side read across the cell. Else `from`'s background is its first row
+// of one color, which can be a stroke, and every row is read across.
+float edgeIn(float left, float width, float from, float to, vec4 near) {
+    float edge_x = floor(left) + 1.5;
+    vec3 far_edge = screenAt(vec2(edge_x, to));
+    vec3 from_edge = screenAt(vec2(edge_x, from));
+    if (distance(from_edge, far_edge) < 0.05) return -1.0; // the lines look alike here
+    float dir = sign(to - from);
+    if (near.a > 0.5) {
+        if (distance(near.rgb, far_edge) < 0.05) return -1.0;
+        bool was_near = distance(from_edge, near.rgb) < 0.05;
+        for (int i = 1; i < 128; i++) {
+            float y = from + dir * float(i);
+            if (dir * (y - to) > 0.0) break;
+            vec3 edge = screenAt(vec2(edge_x, y));
+            if (was_near && distance(edge, far_edge) < 0.05) {
+                vec4 before = plainRow(left, width, y - dir);
+                vec4 after = plainRow(left, width, y);
+                if (before.a > 0.5 && after.a > 0.5 && distance(before.rgb, near.rgb) < 0.05
+                    && distance(after.rgb, far_edge) < 0.05) return y - 0.5 * dir;
+            }
+            was_near = distance(edge, near.rgb) < 0.05;
+        }
+        return -1.0;
+    }
+    vec4 far = plainRow(left, width, to);
+    if (far.a < 0.5) return -1.0;
+    vec4 last = vec4(0.0);
+    for (int i = 0; i < 128; i++) {
+        float y = from + dir * float(i);
+        if (dir * (y - to) > 0.0) break;
+        vec4 row = plainRow(left, width, y);
+        if (near.a < 0.5 && row.a > 0.5) {
+            if (distance(row.rgb, far.rgb) < 0.05) return -1.0; // the lines look alike
+            near = row;
+        }
+        if (row.a > 0.5 && last.a > 0.5 && distance(last.rgb, near.rgb) < 0.05
+            && distance(row.rgb, far.rgb) < 0.05) return y - 0.5 * dir;
+        last = row;
+    }
+    return -1.0;
+}
+
+// The cells as backgrounds are read from them: the top-left corner of the
+// cursor's cell (.xy) and the cell size (.zw), as in cursorGrid but with the
+// lines' own height. Ghostty keeps the cursor at the
+// font's height, about centered on its line, also when adjust-cell-height makes
+// lines shorter or taller, and shaders are not told the line height. So it is
+// found on screen: on the cursor's line, in the cells nearest the cursor and
+// nearest `light_x`, where the light is, the edges where the background changes
+// to the line above's and below's. With only one of them the line is taken as
+// centered on the cursor, which can be a pixel off. Where the lines around look
+// alike there is no edge, and the cursor's height is used: reading their
+// backgrounds a little off then makes no difference.
+vec4 lineGrid(Cursor c, float light_x) {
+    vec4 grid = cursorGrid(c);
+    vec2 head_cell = c.cell_corner;
+    vec2 cell = c.cell;
+    if (abs(2.0 * c.half_size.y - cell.y) > 0.5) return grid; // an underline: no line height in it
+    float top = floor(c.center.y - c.half_size.y + 0.5);
+    float bottom = top + cell.y;
+    float reach = ceil(0.3 * cell.y); // how far the line's edges may be from the cursor's
+    float light_cell = head_cell.x + floor((light_x - head_cell.x) / cell.x) * cell.x;
+    // The cursor's line's background, as seen right beside the cursor at its
+    // middle row: where both sides agree, or else where one shows the terminal's
+    // background (the other may be a wide glyph reaching out of its cell). In
+    // cells with that background, a glyph's stroke across the cell is not taken
+    // for it.
+    vec3 right = screenAt(vec2(c.center.x + c.half_size.x + 0.5, c.center.y));
+    vec3 left = screenAt(vec2(c.center.x - c.half_size.x - 0.5, c.center.y));
+    vec4 near = vec4(right, float(distance(left, right) < 0.05));
+    if (near.a < 0.5 && min(distance(left, iBackgroundColor), distance(right, iBackgroundColor)) < 0.05) {
+        near = vec4(iBackgroundColor, 1.0);
+    }
+    float top_edge = -1.0;
+    float bottom_edge = -1.0;
+    for (int pass = 0; pass < 2; pass++) {
+        float center = pass == 0 ? head_cell.x : light_cell;
+        if (pass == 1 && abs(light_cell - head_cell.x) < 7.0 * cell.x) break; // searched already
+        int last_ring = 6; // once one edge is found, the other is looked for one ring further
+        for (int i = 0; i <= last_ring; i++) {
+            for (int side = -1; side <= 1; side += 2) {
+                float left = center + float(side * i) * cell.x;
+                if ((i == 0 && side < 0) || abs(left - head_cell.x) < 0.5 * cell.x) continue;
+                if (top_edge < 0.0) {
+                    top_edge = edgeIn(left, cell.x, top + reach - 0.5, top - reach - 0.5, near);
+                }
+                if (bottom_edge < 0.0) {
+                    bottom_edge = edgeIn(left, cell.x, bottom - reach + 0.5, bottom + reach + 0.5, near);
+                }
+            }
+            if (top_edge >= 0.0 && bottom_edge >= 0.0) break;
+            if ((top_edge >= 0.0 || bottom_edge >= 0.0) && last_ring == 6) last_ring = min(i + 1, 6);
+        }
+        if (top_edge >= 0.0 || bottom_edge >= 0.0) break;
+    }
+    if (top_edge >= 0.0 && bottom_edge >= 0.0) {
+        grid.yw = vec2(top_edge, bottom_edge - top_edge);
+    } else if (top_edge >= 0.0) {
+        grid.yw = vec2(top_edge, cell.y - 2.0 * (top_edge - top));
+    } else if (bottom_edge >= 0.0) {
+        float line = cell.y - 2.0 * (bottom - bottom_edge);
+        grid.yw = vec2(bottom_edge - line, line);
+    }
+    return grid.w > 0.5 * cell.y && grid.w < 2.0 * cell.y ? grid : cursorGrid(c);
+}
+
+// Background to paint where the real cursor is cleared away, at a pixel of it:
+// what is right beside the cursor on that pixel row. That is right also where
+// the cursor reaches into the lines above and below, which it does on lines
+// shorter than the font's (adjust-cell-height). Where the two sides differ, a
+// side whose color holds down to the cursor's middle row is trusted, else the
+// background of the line the pixel is on.
+vec3 clearedBackground(vec2 p, Cursor c) {
+    float left_x = c.center.x - c.half_size.x - 0.5;
+    float right_x = c.center.x + c.half_size.x + 0.5;
+    vec3 left = screenAt(vec2(left_x, p.y));
+    vec3 right = screenAt(vec2(right_x, p.y));
+    if (distance(left, right) < 0.05) return right;
+    if (distance(right, screenAt(vec2(right_x, c.center.y))) < 0.05) return right;
+    if (distance(left, screenAt(vec2(left_x, c.center.y))) < 0.05) return left;
+    vec4 grid = lineGrid(c, c.center.x);
+    vec4 bg = pixelBackground(p, grid, c);
+    return bg.a > 0.5 ? bg.rgb : rowBackground(grid, c);
+}
+
+// How opaque Ghostty draws the cursor (cursor-opacity): how far a corner pixel,
+// which glyphs almost never reach, has gone from the background beside it toward
+// the cursor's color. The top-left one first, then the others: on lines shorter
+// than the font's, the corners lie in the lines above and below, where an
+// underline may be under one. 1 where no corner is on the way from one color to
+// the other, as at a password prompt's lock glyph, whose corners are empty.
+float cursorOpacity(Cursor c, vec3 color) {
+    vec2 top_left = topLeftPixel(c.center, c.half_size);
+    vec2 span = 2.0 * (c.center - top_left);
+    for (int i = 0; i < 4; i++) {
+        vec2 corner = top_left + span * vec2(i & 1, i >> 1);
+        vec3 bg = clearedBackground(corner, c);
+        vec3 axis = color - bg;
+        float len2 = dot(axis, axis);
+        if (len2 < 0.01) continue;
+        vec3 seen = screenAt(corner);
+        float alpha = clamp(dot(seen - bg, axis) / len2, 0.0, 1.0);
+        if (alpha > 0.1 && distance(seen, mix(bg, color, alpha)) < 0.05) return alpha;
+    }
+    return 1.0;
+}
+
+// The real cursor's color as drawn on the pixel row of p: `color` at opacity
+// `alpha` over what is under it.
+vec3 cursorSeen(vec2 p, Cursor c, vec3 color, float alpha) {
+    return mix(clearedBackground(p, c), color, alpha);
 }
 
 // How much glyph ink a pixel holds (0..1), counting only what is surely ink:
@@ -366,6 +565,36 @@ vec4 pixelBackground(vec2 p, vec2 head_cell, vec2 cell) {
 float textInk(vec3 c, vec4 bg) {
     float contrast = (luma(bg.rgb) < 0.5 ? 1.0 : -1.0) * (luma(c) - luma(bg.rgb));
     return inkOnText(c, bg.rgb) * bg.a * smoothstep(0.02, 0.1, contrast);
+}
+
+// Background under pixel p (of color `pixel`), for telling text from it. It is
+// read from cells lined up with the cursor first, which is cheap and right on
+// lines as tall as the cursor. On other lines it is still right where the
+// cell's left edge, which glyphs rarely reach, shows that color both on the
+// pixel's own row and a quarter of a cell further into the cell than it was
+// read. And a pixel the color of both its cell's edges on its own row is that
+// row's background (or a stroke across the cell, left unlit). Only text that is
+// none of these, or in the cursor's own cell, has its line found on screen
+// (near `light_x`), to be sure.
+vec4 backgroundUnder(vec3 pixel, vec2 p, Cursor c, float light_x) {
+    vec4 grid = cursorGrid(c);
+    vec4 bg = pixelBackground(p, grid, c);
+    if (textInk(pixel, bg) == 0.0) return bg;
+    vec2 index = floor((p - grid.xy) / grid.zw);
+    if (any(notEqual(index, vec2(0.0)))) {
+        vec2 corner = grid.xy + index * grid.zw;
+        float edge_x = floor(corner.x) + 1.5;
+        vec3 edge = screenAt(vec2(edge_x, p.y));
+        if (distance(edge, bg.rgb) < 0.05) {
+            float quarter = floor(corner.y + 0.25 * grid.w) + 0.5;
+            if (distance(screenAt(vec2(edge_x, quarter)), bg.rgb) < 0.05) return bg;
+        } else if (distance(edge, pixel) < 0.05
+                   && distance(screenAt(vec2(floor(corner.x + grid.z) - 1.5, p.y)), pixel) < 0.05) {
+            return vec4(pixel, 1.0);
+        }
+    }
+    vec4 lines = lineGrid(c, light_x);
+    return any(notEqual(lines, grid)) ? pixelBackground(p, lines, c) : bg;
 }
 
 // --- Random numbers ----------------------------------------------------------
@@ -507,6 +736,7 @@ void drawCursor(inout vec3 fragColor, in vec2 fragCoord) {
     bool on_real = all(lessThanEqual(abs(fragCoord - head), half_size));
     vec2 cell = cellSize(cur);
     vec2 head_cell = cellTopLeft(head, half_size, cell);
+    Cursor real = Cursor(head, half_size, head_cell, cell);
     vec3 color = iCurrentCursorColor.rgb;
 
     // An unfocused split or window gets no effects, since output there would set
@@ -514,13 +744,16 @@ void drawCursor(inout vec3 fragColor, in vec2 fragCoord) {
     // outline and draw a rounded one, as thick. At a password prompt it shows a
     // lock glyph instead, whose top-left corner is empty: that is left alone.
     if (iFocus == 0) {
-        if (cursorColored(screenAt(topLeftPixel(head, half_size)), color) < 0.5) return;
-        float ring = outlineWidth(head, half_size, color);
+        vec2 corner = topLeftPixel(head, half_size);
+        float alpha = cursorOpacity(real, color);
+        vec3 seen = cursorSeen(corner, real, color, alpha);
+        if (cursorColored(screenAt(corner), seen) < 0.5) return;
+        float ring = outlineWidth(head, half_size, seen);
         if (onSquareOutline(fragCoord, head, half_size, ring)) {
-            fragColor = rowBackground(head_cell, cell);
+            fragColor = clearedBackground(fragCoord, real);
         }
         float dist = sdRoundBox(fragCoord - head, half_size, cornerRadius(half_size, cell));
-        fragColor = mix(fragColor, color, outlineCoverage(dist, ring));
+        fragColor = mix(fragColor, color, alpha * outlineCoverage(dist, ring));
         return;
     }
 
@@ -588,7 +821,11 @@ void drawCursor(inout vec3 fragColor, in vec2 fragCoord) {
     float copy_radius = cornerRadius(copy_half, cell);
     float cursor_dist = sdRoundBox(fragCoord - cursor, copy_half, copy_radius);
     bool near_cursor = on_real || cursor_dist < 1.0;
-    float ring = hollow && near_cursor ? outlineWidth(head, half_size, color) : 0.0;
+    // How opaque the cursor is drawn, and so how the copy is drawn too.
+    float alpha = near_cursor ? cursorOpacity(real, color) : 1.0;
+    float ring = hollow && near_cursor
+        ? outlineWidth(head, half_size, cursorSeen(topLeftPixel(head, half_size), real, color, alpha))
+        : 0.0;
     bool block = !hollow && copy_half.x > copy_half.y * 0.3;
     bool redrawn = sliding || (hollow && CURSOR_ROUNDING > 0.0);
 
@@ -600,13 +837,14 @@ void drawCursor(inout vec3 fragColor, in vec2 fragCoord) {
         float ink = 0.0;
         if (hollow) {
             if (onSquareOutline(fragCoord, head, half_size, ring)) {
-                fragColor = rowBackground(head_cell, cell);
+                fragColor = clearedBackground(fragCoord, real);
             }
         } else if (on_real) {
-            ink = block ? inkOnCursor(fragColor) : 0.0;
-            fragColor = mix(rowBackground(head_cell, cell), iForegroundColor, ink);
+            vec3 bg = clearedBackground(fragCoord, real);
+            ink = block ? inkOnCursor(fragColor, mix(bg, color, alpha)) : 0.0;
+            fragColor = mix(bg, iForegroundColor, ink);
         } else if (block) {
-            ink = textInk(fragColor, pixelBackground(fragCoord, head_cell, cell));
+            ink = textInk(fragColor, backgroundUnder(fragColor, fragCoord, real, cursor.x));
         }
         if (block) copy_color = mix(copy_color, iCursorText, ink);
     }
@@ -617,8 +855,9 @@ void drawCursor(inout vec3 fragColor, in vec2 fragCoord) {
     // Anything else there is left alone: a glyph's ink, or the background around
     // the lock Ghostty shows at password prompts, which is a glyph, not a box.
     if (on_real && !redrawn && cursor_dist > -0.5) {
-        fragColor = mix(fragColor, rowBackground(head_cell, cell),
-                            cursorColored(fragColor, color) * clamp(0.5 + cursor_dist, 0.0, 1.0));
+        vec3 bg = clearedBackground(fragCoord, real);
+        fragColor = mix(fragColor, bg, cursorColored(fragColor, mix(bg, color, alpha))
+                                       * clamp(0.5 + cursor_dist, 0.0, 1.0));
     }
 
     // Draw the copy, with antialiased edges. Otherwise leave the real cursor
@@ -626,12 +865,12 @@ void drawCursor(inout vec3 fragColor, in vec2 fragCoord) {
     if (cursor_dist <= 0.0) {
         if (redrawn) {
             float fill = hollow ? outlineCoverage(cursor_dist, ring) : 1.0;
-            fragColor = mix(fragColor, copy_color, fill);
+            fragColor = mix(fragColor, copy_color, alpha * fill);
         }
         return;
     }
     if (redrawn) {
-        fragColor = mix(fragColor, copy_color, clamp(0.5 - cursor_dist, 0.0, 1.0));
+        fragColor = mix(fragColor, copy_color, alpha * clamp(0.5 - cursor_dist, 0.0, 1.0));
     }
 
     // Lantern and glow, while the light envelope is on.
@@ -645,18 +884,22 @@ void drawCursor(inout vec3 fragColor, in vec2 fragCoord) {
             float reach = LANTERN_RANGE_X * cell.x;
             vec2 scale = vec2(1.0, reach / (max(LANTERN_RANGE_Y, 1e-3) * cell.y));
             float dist = sdBox((fragCoord - cursor) * scale, copy_half * scale);
-            if (dist < reach) {
-                vec4 bg = pixelBackground(fragCoord, head_cell, cell);
-                float ink = textInk(fragColor, bg);
-                if (ink > 0.0) {
-                    float text_luma = luma(fragColor);
-                    float target = clamp(text_luma + LANTERN_CONTRAST * (text_luma - luma(bg.rgb)),
-                                         0.0, 1.0);
-                    vec3 lit = clamp(color * (target / max(luma(color), 1e-3)), 0.0, 1.0);
-                    float light = fade * min(1.0, LANTERN_INTENSITY
-                                * pow(1.0 - clamp(dist / reach, 0.0, 1.0), LANTERN_FALLOFF));
-                    fragColor = mix(fragColor, lit, light * ink);
-                }
+            float light = fade * min(1.0, LANTERN_INTENSITY
+                        * pow(1.0 - clamp(dist / reach, 0.0, 1.0), LANTERN_FALLOFF));
+            vec4 bg = vec4(0.0);
+            float ink = 0.0;
+            // Not on the copy's antialiased edge, whose mix with the copy's color
+            // is no text; nor where it is too faint to see.
+            if (light > 0.002 && cursor_dist >= 0.5) {
+                bg = backgroundUnder(fragColor, fragCoord, real, cursor.x);
+                ink = textInk(fragColor, bg);
+            }
+            if (ink > 0.0) {
+                float text_luma = luma(fragColor);
+                float target = clamp(text_luma + LANTERN_CONTRAST * (text_luma - luma(bg.rgb)),
+                                     0.0, 1.0);
+                vec3 lit = clamp(color * (target / max(luma(color), 1e-3)), 0.0, 1.0);
+                fragColor = mix(fragColor, lit, light * ink);
             }
         }
 
