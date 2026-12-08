@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Writes lantern-cursor-linux.glsl, the Linux download, from lantern-cursor.glsl:
-# the same shader with Y_UP and LINEAR_BLENDING on, for Linux's defaults: y grows
-# upward in Ghostty's shaders there, and alpha-blending is linear-corrected.
+# the same shader set for Linux's defaults: y grows upward in Ghostty's shaders
+# there (Y_UP), alpha-blending is linear-corrected (LINEAR_BLENDING), and colors
+# are not converted to Display P3 (DISPLAY_P3, macOS only).
 # Edit lantern-cursor.glsl only, then run this.
 #
 # Usage: make-linux.sh           write lantern-cursor-linux.glsl
@@ -27,6 +28,7 @@ replace "//   custom-shader = shaders/lantern-cursor.glsl" \
         "//   custom-shader = shaders/lantern-cursor-linux.glsl"
 replace "const bool Y_UP = false;" "const bool Y_UP = true; "
 replace "const bool LINEAR_BLENDING = false;" "const bool LINEAR_BLENDING = true; "
+replace "const bool DISPLAY_P3 = true;  " "const bool DISPLAY_P3 = false; "
 
 if [ "${1:-}" = --check ]; then
     diff -u "$out" <(printf '%s\n' "$text") >/dev/null \

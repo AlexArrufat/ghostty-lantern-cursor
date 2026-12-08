@@ -84,10 +84,18 @@ macOS and Linux.
 
 3. Reload the config with `ctrl+shift+,`.
 
-The two files differ only in their platform settings, `Y_UP` and
-`LINEAR_BLENDING`, set for each platform's defaults. If you change Ghostty's
-`alpha-blending` setting, set `LINEAR_BLENDING` to match: `true` for `linear`
-or `linear-corrected`, `false` for `native`.
+The two files differ only in their platform settings, `Y_UP`,
+`LINEAR_BLENDING` and `DISPLAY_P3`, set for each platform's defaults. If you
+change one of these Ghostty settings, change the shader's to match:
+
+- `alpha-blending`: `LINEAR_BLENDING = true` for `linear` or
+  `linear-corrected`, `false` for `native`.
+- `window-colorspace` (macOS): `DISPLAY_P3 = true` for `srgb`, the default,
+  `false` for `display-p3`.
+
+To combine Lantern Cursor with other shaders, list it first: Ghostty runs
+`custom-shader` lines in order, and Lantern Cursor needs to see the screen's
+colors as Ghostty drew them.
 
 What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 

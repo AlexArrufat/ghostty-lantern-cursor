@@ -1,7 +1,7 @@
 // Lantern Cursor: a cursor shader for Ghostty (1.4 or later), for Linux.
 // Generated from lantern-cursor.glsl by make-linux.sh: to change the shader, edit that.
 // https://github.com/AlexArrufat/ghostty-lantern-cursor
-// Version 1.1.0. Changes: CHANGELOG.md in the repository.
+// Version 1.1.1. Changes: CHANGELOG.md in the repository.
 // SPDX-License-Identifier: MIT
 //
 // Install: copy this file into ~/.config/ghostty/shaders/, add
@@ -29,19 +29,22 @@
 //   swells around the cursor and fades, so you see at once where it is.
 //
 // Everything below draws in pixels with y growing down the screen and in sRGB
-// colors, as Ghostty does on macOS with native blending. On other setups,
-// mainImage at the very end converts what goes in and out (see Y_UP and
-// LINEAR_BLENDING), so the drawing code is the same everywhere.
+// colors, like the settings and Ghostty's color uniforms. mainImage at the very
+// end converts what goes in and out where the screen differs (see Y_UP,
+// LINEAR_BLENDING and DISPLAY_P3), so the drawing code is the same everywhere.
 
 // ==== Settings ===============================================================
 
-// Platform. The Linux download has both set for Linux's defaults; nothing else
-// differs from this file.
+// Platform. This file is set for macOS's defaults and the Linux download for
+// Linux's; nothing else differs between them.
 const bool Y_UP = true;             // which way y grows in Ghostty's shaders: false on macOS,
                                     // true on Linux
 const bool LINEAR_BLENDING = true;  // match Ghostty's alpha-blending setting: false for native
                                     // (the macOS default), true for linear or linear-corrected
                                     // (the Linux default)
+const bool DISPLAY_P3 = false;      // true on macOS, where Ghostty converts your colors to
+                                    // Display P3 for the screen; false on Linux, or with
+                                    // window-colorspace = display-p3
 
 // Switches: set one to false to turn that effect off.
 const bool SLIDE = true;         // motion: the cursor glides to its new position
@@ -204,17 +207,31 @@ vec4 cursorRect(vec4 c) {
     return Y_UP ? vec4(c.x, iResolution.y - c.y + c.w, c.zw) : c;
 }
 
-// With linear blending the screen holds linear light, while the color uniforms
-// are sRGB. These convert what is read from the screen and what is written to it.
-vec3 fromScreen(vec3 c) {
-    if (!LINEAR_BLENDING) return c;
+// The color uniforms are sRGB, while the screen may hold linear light (with
+// LINEAR_BLENDING) and Display P3 colors (with DISPLAY_P3). These convert what
+// is read from the screen and what is written to it.
+vec3 sRGBEncode(vec3 c) {
     c = max(c, 0.0);
     return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
 }
-vec3 toScreen(vec3 c) {
-    if (!LINEAR_BLENDING) return c;
+vec3 sRGBDecode(vec3 c) {
     c = max(c, 0.0);
     return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+}
+// Between linear sRGB and linear Display P3 (same white point); columns.
+const mat3 P3_TO_SRGB = mat3(1.2249, -0.0420, -0.0197, -0.2247, 1.0419, -0.0786, 0.0, 0.0, 1.0979);
+const mat3 SRGB_TO_P3 = mat3(0.8225, 0.0332, 0.0171, 0.1774, 0.9669, 0.0724, 0.0, 0.0, 0.9108);
+
+vec3 fromScreen(vec3 c) {
+    if (!LINEAR_BLENDING && !DISPLAY_P3) return c;
+    vec3 lin = LINEAR_BLENDING ? c : sRGBDecode(c);
+    return sRGBEncode(DISPLAY_P3 ? P3_TO_SRGB * lin : lin);
+}
+vec3 toScreen(vec3 c) {
+    if (!LINEAR_BLENDING && !DISPLAY_P3) return c;
+    vec3 lin = sRGBDecode(c);
+    if (DISPLAY_P3) lin = SRGB_TO_P3 * lin;
+    return LINEAR_BLENDING ? max(lin, 0.0) : sRGBEncode(lin);
 }
 
 // The screen's color at a pixel position, in sRGB like the color uniforms.
